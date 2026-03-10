@@ -1,7 +1,9 @@
 import streamlit as st
 import plotly.express as px
 import pandas as pd
-from data.data_manager import load_data
+from Accueil import df_conv, df_react, model_structure
+from data.data_manager import nbtotalconv, nbreactrow, satisfaction
+
 
 st.set_page_config(page_title="Cockpit IA Culturelles", layout="wide", initial_sidebar_state="expanded")
 
@@ -19,7 +21,6 @@ st.markdown("""
     </style>
     """, unsafe_allow_html=True)
 
-df_global, model_structure = load_data()
 
 with st.sidebar:
     st.markdown("## ⚙️ Contrôle")
@@ -38,9 +39,9 @@ st.title(selected_family)
 
 kpi1, kpi2, kpi3, kpi4 = st.columns(4)
 kpi1.metric("Version / Taille", selected_version, None)
-kpi2.metric("Origine", "-", None)
+kpi2.metric("Conversations", nbtotalconv(df_conv, selected_family, selected_version))
 kpi3.metric("Classement Culturel", "-", None)
-kpi4.metric("Score Global", "-", None)
+kpi4.metric("Satisfaction", satisfaction(df_react, selected_family, selected_version), help=nbreactrow(df_react, selected_family, selected_version))
 
 st.markdown("<br>", unsafe_allow_html=True)
 col_left, col_right = st.columns([1.2, 1])

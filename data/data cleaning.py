@@ -14,14 +14,12 @@ params_regex = (
     r"\d+o|"
     r"\b\d{4}-\d{2}(-\d{2})?\b|"
     r"\b\d{4,6}\b|"
-    r"\b(instruct|chat|it|dpo|sonnet|haiku|pro|flash|mini|nano|preview|think|thinking|coder|distill|latest|plus|max|large|medium|small|tiny|base|xl|ext|expanse|scout|maverick|nemotron|oss|all-minilm)\b|"
-    r"[-_]\d+([-_]\d+)*\b"
+    r"\b(instruct|chat|it|dpo|sonnet|haiku|pro|flash|mini|nano|preview|think|thinking|coder|distill|latest|plus|max|large|medium|small|tiny|base|xl|ext|expanse|scout|maverick|nemotron|oss|all-minilm|saba|turbo|light|a|b)\b|"
+    r"|[-_]\d+([-_]\d+)*\b"
     r")"
 )
-
 def apply_model_cleaning(df):
     corrections = {
-        r"^c\d+ai-": "",
         r"^ge$": "gemini",
         r"^stral$": "mistral",
         r"^qwq$": "qwen",
@@ -46,8 +44,19 @@ def apply_model_cleaning(df):
     }
 
     df = df.with_columns([
-        pl.col("model_a_name").str.extract_all(params_regex).list.join("-").alias("version_a"),
-        pl.col("model_b_name").str.extract_all(params_regex).list.join("-").alias("version_b"),
+        pl.col("model_a_name")
+            .str.extract_all(params_regex)
+            .list.eval(pl.element().filter(pl.element() != ""))
+            .list.slice(0, 2)
+            .list.join("-")
+            .alias("version_a"),
+            
+        pl.col("model_b_name")
+            .str.extract_all(params_regex)
+            .list.eval(pl.element().filter(pl.element() != ""))
+            .list.slice(0, 2)
+            .list.join("-")
+            .alias("version_b"),
         
         pl.col("model_a_name")
             .str.replace_all(params_regex, "")
@@ -70,10 +79,19 @@ def apply_model_cleaning(df):
             pl.col("base_model_b").str.replace(wrong, right)
         ])
     
-    return df.with_columns([
+    df = df.with_columns([
         pl.col("base_model_a").str.strip_chars("-"),
-        pl.col("base_model_b").str.strip_chars("-")
+        pl.col("base_model_b").str.strip_chars("-"),
+        pl.col("version_a").str.strip_chars("-"),
+        pl.col("version_b").str.strip_chars("-")
     ])
+
+    return df.filter(
+        (pl.col("base_model_a") != "") & 
+        (pl.col("base_model_b") != "") &
+        (pl.col("base_model_a").is_not_null()) &
+        (pl.col("base_model_b").is_not_null())
+    )
 
 path_react_in = os.path.join(script_dir, 'reactions.parquet')
 if os.path.exists(path_react_in):
@@ -83,7 +101,24 @@ if os.path.exists(path_react_in):
                   "timestamp", "msg_index", "opening_msg", "conv_turns", "session_hash", "msg_rank"]
     df_react = df_react.drop([c for c in drop_react if c in df_react.columns])
     df_react = df_react.select([col for col in df_react.columns if 'id' not in col or col == 'id'])
+    
     df_react = apply_model_cleaning(df_react)
+
+    df_react = df_react.with_columns([
+        pl.when(pl.col("model_pos") == "a").then(pl.col("base_model_a"))
+        .when(pl.col("model_pos") == "b").then(pl.col("base_model_b"))
+        .otherwise(None)
+        .alias("model")
+    ])
+
+    df_react = df_react.with_columns([
+        pl.when(pl.col("model_pos") == "a").then(pl.col("version_a"))
+        .when(pl.col("model_pos") == "b").then(pl.col("version_b"))
+        .otherwise(None)
+        .alias("version")
+    ])
+
+    df_react = df_react.drop("base_model_a", "base_model_b", "version_a", "version_b")
     df_react.write_parquet(os.path.join(output_dir, 'react.parquet'))
 
 path_conv_in = os.path.join(script_dir, 'conversations.parquet')

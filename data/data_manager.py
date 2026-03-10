@@ -1,7 +1,10 @@
 import polars as pl
 import os
-import pandas as pd
+import streamlit as st
 
+# Partie Accueil
+
+@st.cache_data
 def load_data():
     path_conv = "data/cleaned/conv.parquet"
     path_react = "data/cleaned/react.parquet"
@@ -18,9 +21,8 @@ def load_data():
 
     if os.path.exists(path_react):
         df_react = pl.read_parquet(path_react)
-        m_react_a = df_react.select([pl.col("base_model_a").alias("family"), pl.col("version_a").alias("version")])
-        m_react_b = df_react.select([pl.col("base_model_b").alias("family"), pl.col("version_b").alias("version")])
-        all_list.extend([m_react_a, m_react_b])
+        m_react = df_react.select([pl.col("model").alias("family"), pl.col("version").alias("version")])
+        all_list.append(m_react)
 
     all_models = pl.concat(all_list).unique().sort("family")
 
@@ -34,56 +36,61 @@ def load_data():
             if ver not in structure[fam]:
                 structure[fam].append(ver)
 
-    return df_conv, structure
+    return df_conv, df_react, structure
 
-def load_data_and_satisfaction(input_file, min_reponses=5):
-    if not os.path.exists(input_file):
-        print(f"ERREUR : Fichier introuvable à {input_file}")
-        return None, {}
+@st.cache_data
+def get_home_kpis(df, model_structure):
+    if df is None:
+        return 0, 0
+    return df.height, len(model_structure.keys())
 
-    df = pl.read_parquet(input_file)
-    satisfaction_cols = [col for col in df.columns if df[col].dtype == pl.Boolean]
-    models_a = df.select([pl.col("base_model_a").alias("fam"), pl.col("version_a").alias("ver")])
-    models_b = df.select([pl.col("base_model_b").alias("fam"), pl.col("version_b").alias("ver")])
+# Partie Statistiques IA
+
+def nbtotalconv(df, model, version):
+    if model not in df.get_column("base_model_a") and model not in df.get_column("base_model_b") or model == None:
+        return None
     
-    unique_models = pl.concat([models_a, models_b]).unique().drop_nulls().sort(["fam", "ver"])
+    if version not in df.get_column("version_a") and version not in df.get_column("version_b") and version != "Tous":
+        return None
     
-    structure = {}
-    for row in unique_models.iter_rows(named=True):
-        fam = row['fam']
-        ver = str(row['ver']).strip()
-        if fam not in structure:
-            structure[fam] = []
-        if ver != "":
-            structure[fam].append(ver)
+    if version == "Tous":
+        count_a = df.filter(pl.col("base_model_a") == model).height
+        count_b = df.filter(pl.col("base_model_b") == model).height
+        total_count = count_a + count_b
+        return total_count
+    else:
+        count_a = df.filter((pl.col("base_model_a") == model) & (pl.col("version_a") == version)).height
+        count_b = df.filter((pl.col("base_model_b") == model) & (pl.col("version_b") == version)).height
+        total_count = count_a + count_b
+        return total_count
+    
 
-    def prepare_side(side):
-        return df.select([
-            (pl.col(f"base_model_{side}") + " (" + pl.col(f"version_{side}") + ")").alias("full_model"),
-            *satisfaction_cols
-        ])
+def nbreactrow(df, model, version):
+    if model not in df.get_column("model") or model == None:
+        return None
+    if version not in df.get_column("version") and version != "Tous":
+        return None
+    if version == "Tous":
+        nbligne = df.filter(pl.col("model") == model).height
+        return f"Calculé sur {nbligne} réactions" 
+    else:
+        nbligne = df.filter((pl.col("model") == model) & (pl.col("version") == version)).height
+        return f"Calculé sur {nbligne} réactions"
+    
 
-    df_long = pl.concat([prepare_side("a"), prepare_side("b")])
-
-    stats = (
-        df_long.group_by("full_model")
-        .agg([
-            pl.len().alias("nb_reponses"),
-            *[ (pl.col(c).cast(pl.Int8).mean() * 100).round(1).alias(f"%_{c}") 
-               for c in satisfaction_cols ]
-        ])
-    )
-
-    metric_cols = [f"%_{c}" for c in satisfaction_cols]
-    if metric_cols:
-        stats = (
-            stats.with_columns(
-                pl.sum_horizontal(metric_cols).truediv(len(metric_cols)).round(1).alias("score_global")
-            )
-            .filter(pl.col("nb_reponses") >= min_reponses)
-            .sort("score_global", descending=True)
-        )
-
-    return stats, structure
-
-
+def satisfaction(df, model, version):
+    if model not in df.get_column("model") or model == None:
+        return None
+    
+    if version not in df.get_column("version") and version != "Tous":
+        return None
+    
+    if version == "Tous":
+        subset = df.filter(pl.col("model") == model)
+        satisfaction_moy = subset.select(pl.col("liked")).mean().item()
+        return f"{round(satisfaction_moy*100,2) if satisfaction_moy is not None else None}%"
+    
+    else:
+        subset = df.filter((pl.col("model") == model) & (pl.col("version") == version))
+        satisfaction_moy = subset.select(pl.col("liked")).mean().item()
+        return f"{round(satisfaction_moy*100,2) if satisfaction_moy is not None else None}%"
