@@ -3,7 +3,7 @@ import os
 from data.data_manager import load_data, get_home_kpis
 
 
-df_conv, df_react, model_structure = load_data()
+df_conv, df_votes, df_react, model_structure = load_data()
 
 if __name__ == "__main__":
     st.set_page_config(page_title="IA Culturelles - Accueil", layout="wide")
@@ -67,3 +67,5 @@ if __name__ == "__main__":
         - **Structure :** Séparation automatique Familles / Versions par Regex.
         - **Analyse :** Traitement des fichiers `conv.parquet` et `react.parquet`.
         """)
+
+
