@@ -1,9 +1,9 @@
 import streamlit as st
 import plotly.express as px
 import polars as pl
-from Accueil import df_conv, df_votes, df_react, model_structure
+from Accueil import df_conv, df_votes, df_react, model_structure, modinfo
 from data.data_manager import nbtotalconv, nbreactrow, satisfaction, audience, winrate, ranking, plot_treemap, electric_conso_total,\
-                              electric_conso_avg, nb_tokens, nb_tokens_avg
+                              electric_conso_avg, nb_tokens, nb_tokens_avg, carbon_footprint, cost_estimation, plot_panel_graph
 
 st.set_page_config(page_title="Cockpit IA Culturelles", layout="wide", initial_sidebar_state="expanded")
 
@@ -87,17 +87,33 @@ with col_right:
         
         eco1, eco2 = st.columns(2)
         eco1.metric("Conso. Total", f"{electric_conso_total(df_conv, selected_family, selected_version)} kWh", help=f"En moyenne {electric_conso_avg(df_conv, selected_family, selected_version)} kWh par conversation")
-        eco2.metric("Tokken",nb_tokens(df_conv, selected_family, selected_version), help=f"En moyenne {nb_tokens_avg(df_conv, selected_family, selected_version)} tokken par conversation")
+
+        total_tokens = nb_tokens(df_conv, selected_family, selected_version)
+        avg_tokens = nb_tokens_avg(df_conv, selected_family, selected_version)
+        
+        eco2.metric("Tokken", total_tokens, help=f"En moyenne {avg_tokens} tokken par conversation")
+
 
         eco3, eco4 = st.columns(2)
-        eco3.metric("Empreinte CO2", "-")
-        eco4.metric("Coût estimé", "-")
+
+
+        eco3.metric("Empreinte CO2", f"{carbon_footprint(df_conv, selected_family, selected_version)} kg CO2e", help=f"En moyenne {round(carbon_footprint(df_conv, selected_family, selected_version) / nbtotalconv(df_conv, selected_family, selected_version)*1000, 3)} g CO2e par conversation")
+        
+        
+        total_cost = "N/A" if cost_estimation(modinfo, selected_family, selected_version) is None else f"{round(cost_estimation(modinfo, selected_family, selected_version) * total_tokens, 2)}$"
+
+        ver_txt = f"{selected_version}" if selected_version != "Tous" else "toutes versions"
+
+        help_cost = f"Prix pour un tokken {selected_family} {ver_txt}: {round(cost_estimation(modinfo, selected_family, selected_version), 5)}$" if cost_estimation(modinfo, selected_family, selected_version) is not None else ""
+
+        eco4.metric("Coût estimé", total_cost, help=help_cost)
+
 
 
     with st.container(border=True):
-        st.markdown("#### 💬 Derniers retours utilisateurs")
-        st.markdown("""
-            <div style='padding: 20px; text-align: center; color: #64748B; background-color: #12141A; border-radius: 8px;'>
-                <i>Aucun retour textuel récent n'a été enregistré pour ce modèle.</i>
-            </div>
-        """, unsafe_allow_html=True)
+        st.markdown("#### 📊 Évolution")
+        fig = plot_panel_graph(df_conv, df_votes, selected_family, selected_version)
+        if fig:
+            st.plotly_chart(fig, width='stretch')
+        else:
+            st.markdown("<div style='padding:20px;text-align:center;color:#64748B;background-color:#12141A;border-radius:8px;'><i>Vide</i></div>", unsafe_allow_html=True)

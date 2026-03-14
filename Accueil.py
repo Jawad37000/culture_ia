@@ -1,9 +1,10 @@
 import streamlit as st
 import os
-from data.data_manager import load_data, get_home_kpis
+from data.data_manager import load_data, get_home_kpis, get_mod_info
 
 
 df_conv, df_votes, df_react, model_structure = load_data()
+modinfo = get_mod_info()
 
 if __name__ == "__main__":
     st.set_page_config(page_title="IA Culturelles - Accueil", layout="wide")

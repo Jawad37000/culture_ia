@@ -2,7 +2,10 @@ import polars as pl
 import os
 import streamlit as st
 import plotly.express as px
+from plotly.subplots import make_subplots
+import plotly.graph_objects as go
 import numpy as np
+import requests
 
 @st.cache_data
 def load_data():
@@ -41,6 +44,18 @@ def get_home_kpis(df, model_structure):
     if df is None:
         return 0, 0
     return df.height, len(model_structure.keys())
+
+@st.cache_data(ttl=86400)
+def get_mod_info():
+    url = "https://openrouter.ai/api/v1/models"
+    response = requests.get(url)
+
+    if response.status_code == 200:
+        data = response.json()
+        return data
+    else:
+        return None
+    
 
 def nbtotalconv(df, model, version):
     if model is None or df is None:
@@ -222,7 +237,7 @@ def plot_treemap(df, model, version):
         height=200
     )
 
-    st.plotly_chart(fig, use_container_width=True, config={'displayModeBar': False})
+    st.plotly_chart(fig, width='stretch', config={'displayModeBar': False})
 
 
 def electric_conso_total(df, model, version):
@@ -296,3 +311,156 @@ def nb_tokens_avg(df, model, version):
     )
     
     return round(tokens_serie["tokens"].mean(), 3)
+
+
+def carbon_footprint(df, model, version):
+    moyenne_conso_france_kwh = 0.057
+    conso_fr = electric_conso_total(df, model, version) * moyenne_conso_france_kwh
+    return round(conso_fr, 2)
+
+
+def cost_estimation(info, model, version):
+
+    family = model.lower() if model else None
+    vers = version.lower() if version else None
+
+    family_match = [m for m in info["data"] if family in m['id'].lower()] if family else []
+        
+    if not family_match:
+        return None
+        
+    if vers == "tous":
+        if all(float(m["pricing"]["completion"]) == 0 for m in family_match):
+            return "Gratuit"
+        
+        avg_out = sum(float(m["pricing"]["completion"]) for m in family_match) / len(family_match)
+        return avg_out
+        
+    vers_match = [m for m in family_match if vers in m['id'].lower()]
+    if not vers_match:
+        return None
+        
+    if vers_match:
+        return float(vers_match[0]["pricing"]["completion"])
+        
+    return None
+        
+
+def tokens_frequency_panel_graph(df, model, version):
+    if df is None: return None
+    
+    m_a = (pl.col("base_model_a") == model)
+    m_b = (pl.col("base_model_b") == model)
+    if version != "Tous":
+        m_a &= (pl.col("version_a") == version)
+        m_b &= (pl.col("version_b") == version)
+
+    df_a = df.filter(m_a).select([
+        pl.col("timestamp").dt.strftime("%Y-%m").alias("month"),
+        pl.col("total_conv_a_output_tokens").alias("tokens")
+    ])
+    df_b = df.filter(m_b).select([
+        pl.col("timestamp").dt.strftime("%Y-%m").alias("month"),
+        pl.col("total_conv_b_output_tokens").alias("tokens")
+    ])
+
+    monthly_sum = pl.concat([df_a, df_b]).group_by("month").agg(pl.col("tokens").sum())
+    
+    total_all_time = monthly_sum.select(pl.col("tokens").sum()).item()
+    if total_all_time == 0: return None
+    
+    return monthly_sum.with_columns(
+        (pl.col("tokens") / total_all_time * 100).alias("frequency")
+    ).sort("month")
+    
+
+def panel_winrate_graph(df, model, version):
+    if df is None: return None
+    
+    m_a = (pl.col("base_model_a") == model)
+    m_b = (pl.col("base_model_b") == model)
+    if version != "Tous":
+        m_a &= (pl.col("version_a") == version)
+        m_b &= (pl.col("version_b") == version)
+
+    df_a = df.filter(m_a).select([
+        pl.col("timestamp").dt.strftime("%Y-%m").alias("month"),
+        pl.when(pl.col("chosen_base_model") == model).then(1).otherwise(0).alias("win")
+    ])
+    df_b = df.filter(m_b).select([
+        pl.col("timestamp").dt.strftime("%Y-%m").alias("month"),
+        pl.when(pl.col("chosen_base_model") == model).then(1).otherwise(0).alias("win")
+    ])
+
+    monthly_winrate = pl.concat([df_a, df_b]).group_by("month").agg(pl.col("win").mean() * 100)
+    
+    return monthly_winrate.sort("month")
+
+
+
+def panel_winrate_graph(df, model, version):
+    if df is None: return None
+    
+    m_a = (pl.col("base_model_a") == model)
+    m_b = (pl.col("base_model_b") == model)
+    if version != "Tous":
+        m_a &= (pl.col("version_a") == version)
+        m_b &= (pl.col("version_b") == version)
+
+    score_expr = (pl.when(pl.col("both_equal") == True).then(0.5)
+                  .when(pl.col("chosen_base_model") == model).then(1.0)
+                  .otherwise(0.0).alias("score"))
+
+    df_a = df.filter(m_a).select([
+        pl.col("timestamp").dt.strftime("%Y-%m").alias("month"),
+        score_expr
+    ])
+    df_b = df.filter(m_b).select([
+        pl.col("timestamp").dt.strftime("%Y-%m").alias("month"),
+        score_expr
+    ])
+
+    return (pl.concat([df_a, df_b])
+            .group_by("month")
+            .agg((pl.col("score").mean() * 100).round(2).alias("winrate"))
+            .sort("month"))
+
+
+
+def plot_panel_graph(df, df2, model, version):
+    df_freq = tokens_frequency_panel_graph(df, model, version)
+    df_win = panel_winrate_graph(df2, model, version)
+    
+    if df_freq is None or df_freq.is_empty() or df_win is None or df_win.is_empty():
+        return None
+
+
+    merged = df_freq.join(df_win, on="month").to_pandas()
+
+
+    fig = make_subplots(specs=[[{"secondary_y": True}]])
+
+
+    fig.add_trace(
+        go.Scatter(x=merged["month"], y=merged["frequency"], name="Fréquence d'utilsation", mode="lines+markers", line=dict(color="#636EFA")),
+        secondary_y=False
+    )
+
+
+    fig.add_trace(
+        go.Scatter(x=merged["month"], y=merged["winrate"], name="Winrate", mode="lines+markers", line=dict(color="#00CC96", dash="dot")),
+        secondary_y=True
+    )
+
+    fig.update_layout(
+        template="plotly_dark",
+        plot_bgcolor='rgba(0,0,0,0)', paper_bgcolor='rgba(0,0,0,0)',
+        font=dict(color='white'), margin=dict(t=10, l=10, r=10, b=10),
+        hovermode="x unified"
+    )
+
+
+    fig.update_yaxes(title_text="Part de marché", ticksuffix="%", secondary_y=False)
+    fig.update_yaxes(title_text="Winrate", ticksuffix="%", range=[0, 100], secondary_y=True)
+
+    return fig

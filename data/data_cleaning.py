@@ -179,9 +179,9 @@ if os.path.exists(path_conv_in):
     df_conv.write_parquet(os.path.join(output_dir, 'conv.parquet'))
 
 
-path_conv_in = os.path.join(script_dir, 'votes.parquet')
-if os.path.exists(path_conv_in):
-    df_votes = pl.read_parquet(path_conv_in)
+path_votes_in = os.path.join(script_dir, 'votes.parquet')
+if os.path.exists(path_votes_in):
+    df_votes = pl.read_parquet(path_votes_in)
     drop_votes = ["conversation_a", "conversation_b"]
     df_votes = df_votes.drop([c for c in drop_votes if c in df_votes.columns])
     df_votes = df_votes.select([col for col in df_votes.columns if 'id' not in col or col == 'id'])
