@@ -19,32 +19,34 @@ params_regex = (
     r")"
 )
 
-
 corrections = {
-        r"^ge$": "gemini",
-        r"^stral$": "mistral",
-        r"^qwq$": "qwen",
-        r"^o\d$": "gpt",
-        r"^gpt.*": "gpt",
-        r"^claude.*": "claude",
-        r"^gemini.*": "gemini",
-        r".*llama.*": "llama",
-        r"^mistral.*": "mistral",
-        r"^mixtral.*": "mixtral",
-        r"^qwen.*": "qwen",
-        r"^grok.*": "grok",
-        r"^phi.*": "phi",
-        r"^gemma.*": "gemma",
-        r"^glm.*": "glm",
-        r"^yi.*": "yi",
-        r"^deepseek.*": "deepseek",
-        r"^hermes.*": "hermes",
-        r"^lfm.*": "lfm",
-        r"^command.*": "command",
-        r"^jamba.*": "jamba"
-    }
+    r"^ge$": "gemini",
+    r"^stral$": "mistral",
+    r"^qwq$": "qwen",
+    r"^o\d$": "gpt",
+    r"^gpt.*": "gpt",
+    r"^claude.*": "claude",
+    r"^gemini.*": "gemini",
+    r".*llama.*": "llama",
+    r"^mistral.*": "mistral",
+    r"^mixtral.*": "mixtral",
+    r"^qwen.*": "qwen",
+    r"^grok.*": "grok",
+    r"^phi.*": "phi",
+    r"^gemma.*": "gemma",
+    r"^glm.*": "glm",
+    r"^yi.*": "yi",
+    r"^deepseek.*": "deepseek",
+    r"^hermes.*": "hermes",
+    r"^lfm.*": "lfm",
+    r"^command.*": "command",
+    r"^jamba.*": "jamba"
+}
 
 def apply_model_cleaning(df):
+    if "conv_turns" in df.columns:
+        df = df.filter(pl.col("conv_turns") > 0)
+
     df = df.with_columns([
         pl.col("model_a_name")
             .str.extract_all(params_regex)
@@ -95,7 +97,6 @@ def apply_model_cleaning(df):
         (pl.col("base_model_b").is_not_null())
     )
 
-
 def apply_winner_cleaning(df):
     df = df.with_columns([
         pl.col("chosen_model_name")
@@ -123,11 +124,6 @@ def apply_winner_cleaning(df):
 path_react_in = os.path.join(script_dir, 'reactions.parquet')
 if os.path.exists(path_react_in):
     df_react = pl.read_parquet(path_react_in)
-    drop_react = ["conversation_a", "conversation_b", "system_prompt", "question_id", 
-                  "comment", "refers_to_conv_id", "response_content", "question_content", 
-                  "timestamp", "msg_index", "opening_msg", "conv_turns", "session_hash", "msg_rank"]
-    df_react = df_react.drop([c for c in drop_react if c in df_react.columns])
-    df_react = df_react.select([col for col in df_react.columns if 'id' not in col or col == 'id'])
     
     df_react = apply_model_cleaning(df_react)
 
@@ -135,25 +131,27 @@ if os.path.exists(path_react_in):
         pl.when(pl.col("model_pos") == "a").then(pl.col("base_model_a"))
         .when(pl.col("model_pos") == "b").then(pl.col("base_model_b"))
         .otherwise(None)
-        .alias("model")
-    ])
-
-    df_react = df_react.with_columns([
+        .alias("model"),
         pl.when(pl.col("model_pos") == "a").then(pl.col("version_a"))
         .when(pl.col("model_pos") == "b").then(pl.col("version_b"))
         .otherwise(None)
         .alias("version")
     ])
 
-    df_react = df_react.drop("base_model_a", "base_model_b", "version_a", "version_b")
+    drop_react = ["conversation_a", "conversation_b", "system_prompt", "question_id", 
+                  "comment", "refers_to_conv_id", "response_content", "question_content", 
+                  "timestamp", "msg_index", "opening_msg", "conv_turns", "session_hash", "msg_rank"]
+    
+    df_react = df_react.drop([c for c in drop_react if c in df_react.columns])
+    df_react = df_react.select([col for col in df_react.columns if 'id' not in col or col == 'id' or col in ['model', 'version']])
+    
     df_react.write_parquet(os.path.join(output_dir, 'react.parquet'))
-
-
 
 path_conv_in = os.path.join(script_dir, 'conversations.parquet')
 if os.path.exists(path_conv_in):
     df_conv = pl.read_parquet(path_conv_in)
     bad_matches = ["none", "w1yz2kxp7d2u4nxrw3x444c2otumic64ysqfi37", "wnnzokjptdouqnjri3j4q4y2atgm4cs4kscf53u"]
+    
     df_conv = df_conv.filter(
         ~pl.col("model_a_name").str.starts_with("javascript") & 
         ~pl.col("model_a_name").str.starts_with("'") & 
@@ -166,25 +164,29 @@ if os.path.exists(path_conv_in):
     )
 
     df_conv = df_conv.with_columns([
-    pl.col("visitor_id")
-    .replace("", None)
-    .fill_null(pl.col("session_hash"))
-    .alias("visitor_id")
+        pl.col("visitor_id")
+        .replace("", None)
+        .fill_null(pl.col("session_hash"))
+        .alias("visitor_id")
     ])
 
-    drop_conv = ["conversation_a", "conversation_b", "conversation_pair_id", 
-                 "conv_a_id", "conv_b_id", "session_hash", "model_pair_name", "custom_models_selection"]
-    df_conv = df_conv.drop([c for c in drop_conv if c in df_conv.columns])
     df_conv = apply_model_cleaning(df_conv)
+    
+    drop_conv = ["conversation_a", "conversation_b", "conversation_pair_id", 
+                 "conv_a_id", "conv_b_id", "session_hash", "model_pair_name"]
+    df_conv = df_conv.drop([c for c in drop_conv if c in df_conv.columns])
+    
     df_conv.write_parquet(os.path.join(output_dir, 'conv.parquet'))
-
 
 path_votes_in = os.path.join(script_dir, 'votes.parquet')
 if os.path.exists(path_votes_in):
     df_votes = pl.read_parquet(path_votes_in)
+    
+    df_votes = apply_model_cleaning(df_votes)
+    df_votes = apply_winner_cleaning(df_votes)
+    
     drop_votes = ["conversation_a", "conversation_b"]
     df_votes = df_votes.drop([c for c in drop_votes if c in df_votes.columns])
-    df_votes = df_votes.select([col for col in df_votes.columns if 'id' not in col or col == 'id'])
-    df_votes = apply_winner_cleaning(df_votes)
-    df_votes = apply_model_cleaning(df_votes)
+    df_votes = df_votes.select([col for col in df_votes.columns if 'id' not in col or col == 'id' or 'chosen' in col or 'base_model' in col or 'version' in col])
+    
     df_votes.write_parquet(os.path.join(output_dir, 'vot.parquet'))

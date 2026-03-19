@@ -4,7 +4,6 @@ import streamlit as st
 import plotly.express as px
 from plotly.subplots import make_subplots
 import plotly.graph_objects as go
-import numpy as np
 import requests
 
 @st.cache_data
@@ -49,7 +48,6 @@ def get_home_kpis(df, model_structure):
 def get_mod_info():
     url = "https://openrouter.ai/api/v1/models"
     response = requests.get(url)
-
     if response.status_code == 200:
         data = response.json()
         return data
@@ -103,9 +101,8 @@ def winrate(df, model, version):
     winratio = (win + (nul * 0.5)) / total
     return round(winratio*100, 2)
 
-
+@st.cache_data
 def ranking(df, x, listmodel):
-
     if listmodel is None or df is None:
         return None
     
@@ -152,8 +149,6 @@ def nbreactrow(df, model, version):
     return f"Calculé sur {nbligne} réactions"
 
 
-
-
 def categories_keyword(df, model, version):
     if model is None or df is None:
         return None
@@ -195,7 +190,6 @@ def categories_keyword(df, model, version):
         .head(50)
     )
     return df_ready
-
 
 
 def plot_treemap(df, model, version):
@@ -320,30 +314,39 @@ def carbon_footprint(df, model, version):
 
 
 def cost_estimation(info, model, version):
+    if not info or "data" not in info or not model:
+        return None
 
-    family = model.lower() if model else None
-    vers = version.lower() if version else None
+    family = model.lower()
+    vers = version.lower() if version else "tous"
 
-    family_match = [m for m in info["data"] if family in m['id'].lower()] if family else []
-        
+    family_match = [m for m in info["data"] if family in m.get('id', '').lower()]
+    
     if not family_match:
         return None
         
     if vers == "tous":
-        if all(float(m["pricing"]["completion"]) == 0 for m in family_match):
-            return "Gratuit"
+        prices = []
+        for m in family_match:
+            try:
+                p = float(m.get("pricing", {}).get("completion", 0) or 0)
+                prices.append(p)
+            except (ValueError, TypeError):
+                continue
         
-        avg_out = sum(float(m["pricing"]["completion"]) for m in family_match) / len(family_match)
-        return avg_out
+        if not prices: return 0.0
+        if all(p == 0 for p in prices): return "Gratuit"
+        return round(sum(prices) / len(prices), 6)
         
-    vers_match = [m for m in family_match if vers in m['id'].lower()]
+    vers_match = [m for m in family_match if vers in m.get('id', '').lower()]
     if not vers_match:
         return None
         
-    if vers_match:
-        return float(vers_match[0]["pricing"]["completion"])
-        
-    return None
+    try:
+        val = vers_match[0].get("pricing", {}).get("completion", 0)
+        return float(val) if val else 0.0
+    except (ValueError, TypeError):
+        return 0.0
         
 
 def tokens_frequency_panel_graph(df, model, version):
@@ -372,30 +375,6 @@ def tokens_frequency_panel_graph(df, model, version):
     return monthly_sum.with_columns(
         (pl.col("tokens") / total_all_time * 100).alias("frequency")
     ).sort("month")
-    
-
-def panel_winrate_graph(df, model, version):
-    if df is None: return None
-    
-    m_a = (pl.col("base_model_a") == model)
-    m_b = (pl.col("base_model_b") == model)
-    if version != "Tous":
-        m_a &= (pl.col("version_a") == version)
-        m_b &= (pl.col("version_b") == version)
-
-    df_a = df.filter(m_a).select([
-        pl.col("timestamp").dt.strftime("%Y-%m").alias("month"),
-        pl.when(pl.col("chosen_base_model") == model).then(1).otherwise(0).alias("win")
-    ])
-    df_b = df.filter(m_b).select([
-        pl.col("timestamp").dt.strftime("%Y-%m").alias("month"),
-        pl.when(pl.col("chosen_base_model") == model).then(1).otherwise(0).alias("win")
-    ])
-
-    monthly_winrate = pl.concat([df_a, df_b]).group_by("month").agg(pl.col("win").mean() * 100)
-    
-    return monthly_winrate.sort("month")
-
 
 
 def panel_winrate_graph(df, model, version):
@@ -426,7 +405,6 @@ def panel_winrate_graph(df, model, version):
             .sort("month"))
 
 
-
 def plot_panel_graph(df, df2, model, version):
     df_freq = tokens_frequency_panel_graph(df, model, version)
     df_win = panel_winrate_graph(df2, model, version)
@@ -434,18 +412,14 @@ def plot_panel_graph(df, df2, model, version):
     if df_freq is None or df_freq.is_empty() or df_win is None or df_win.is_empty():
         return None
 
-
     merged = df_freq.join(df_win, on="month").to_pandas()
 
-
     fig = make_subplots(specs=[[{"secondary_y": True}]])
-
 
     fig.add_trace(
         go.Scatter(x=merged["month"], y=merged["frequency"], name="Fréquence d'utilsation", mode="lines+markers", line=dict(color="#636EFA")),
         secondary_y=False
     )
-
 
     fig.add_trace(
         go.Scatter(x=merged["month"], y=merged["winrate"], name="Winrate", mode="lines+markers", line=dict(color="#00CC96", dash="dot")),
@@ -456,11 +430,177 @@ def plot_panel_graph(df, df2, model, version):
         template="plotly_dark",
         plot_bgcolor='rgba(0,0,0,0)', paper_bgcolor='rgba(0,0,0,0)',
         font=dict(color='white'), margin=dict(t=10, l=10, r=10, b=10),
-        hovermode="x unified"
+        hovermode="x unified",
+        height=150
     )
-
 
     fig.update_yaxes(title_text="Part de marché", ticksuffix="%", secondary_y=False)
     fig.update_yaxes(title_text="Winrate", ticksuffix="%", range=[0, 100], secondary_y=True)
 
     return fig
+
+
+def nb_turn(df, model, version):
+    if df is None: return 0
+    
+    cond_a = (pl.col("base_model_a") == model)
+    cond_b = (pl.col("base_model_b") == model)
+    
+    if version != "Tous":
+        cond_a &= (pl.col("version_a") == version)
+        cond_b &= (pl.col("version_b") == version)
+
+    res = df.filter(cond_a | cond_b).select(pl.col("conv_turns").sum()).item()
+    
+    return int(res) if res is not None else 0
+
+
+def mean_turn(df, model, version):
+    if df is None: return 0.0
+    
+    cond_a = (pl.col("base_model_a") == model)
+    cond_b = (pl.col("base_model_b") == model)
+    
+    if version != "Tous":
+        cond_a &= (pl.col("version_a") == version)
+        cond_b &= (pl.col("version_b") == version)
+
+    subset = df.filter(cond_a | cond_b)
+    
+    if subset.is_empty():
+        return 0.0
+
+    count_a = subset.filter(cond_a).height
+    count_b = subset.filter(cond_b).height
+    total_appearances = count_a + count_b
+    
+    sum_turns_a = subset.filter(cond_a).select(pl.col("conv_turns").sum()).item() or 0
+    sum_turns_b = subset.filter(cond_b).select(pl.col("conv_turns").sum()).item() or 0
+    
+    res = (sum_turns_a + sum_turns_b) / total_appearances
+    
+    return round(res, 2)
+
+
+def pick_rate(df, model, version):
+    if df is None or "custom_models_selection" not in df.columns: 
+        return "0.0%"
+    
+    manual_df = df.filter(pl.col("mode") == "custom")
+    
+    if manual_df.is_empty():
+        return "0.0%"
+    
+    total_manual = manual_df.height
+
+    cond = (pl.col("base_model_a") == model) | (pl.col("base_model_b") == model)
+    if version != "Tous":
+        cond = ((pl.col("base_model_a") == model) & (pl.col("version_a") == version)) | \
+               ((pl.col("base_model_b") == model) & (pl.col("version_b") == version))
+
+    is_selected = (
+        pl.col("custom_models_selection")
+        .list.join(" ")
+        .str.to_lowercase()
+        .str.contains(model.lower())
+        .fill_null(False)
+    )
+    
+    nb_picks = manual_df.filter(cond & is_selected).height
+    
+    rate = (nb_picks / total_manual) * 100
+    
+    return f"{round(rate, 1)}%"
+
+
+def deep_engagement_rate(df, model, version):
+    if df is None or "conv_turns" not in df.columns: 
+        return "0.0%"
+    
+    cond = (pl.col("base_model_a") == model) | (pl.col("base_model_b") == model)
+    if version != "Tous":
+        cond = ((pl.col("base_model_a") == model) & (pl.col("version_a") == version)) | \
+               ((pl.col("base_model_b") == model) & (pl.col("version_b") == version))
+    
+    subset = df.filter(cond)
+    if subset.is_empty(): return "0.0%"
+    
+    long_convs = subset.filter(pl.col("conv_turns") > 2).height
+    total = subset.height
+    
+    res = (long_convs / total) * 100
+    return f"{round(res, 1)}%"
+
+
+@st.cache_data
+def get_global_benchmarks(df_react, df_conv):
+    if df_react is None or df_react.is_empty():
+        return {"u": 0.2, "c": 0.2, "f": 0.2, "i": 0.1, "inc": 0.1, "sup": 0.1, "tok": 500, "turn": 1.5}
+    
+    bench = df_react.select([
+        pl.col("useful").mean().alias("u"),
+        pl.col("creative").mean().alias("c"),
+        pl.col("clear_formatting").mean().alias("f"),
+        pl.col("instructions_not_followed").mean().alias("i"),
+        pl.col("incorrect").mean().alias("inc"),
+        pl.col("superficial").mean().alias("sup")
+    ]).to_dicts()[0]
+    
+    avg_tokens = (df_conv.select([
+        (pl.col("total_conv_a_output_tokens").mean() + pl.col("total_conv_b_output_tokens").mean()) / 2
+    ]).item() or 500)
+    
+    avg_turns = df_conv.select(pl.col("conv_turns").mean()).item() or 1.5
+    
+    bench["tok"] = avg_tokens
+    bench["turn"] = avg_turns
+    return bench
+
+def get_model_badges(df_react, df_conv, model, version):
+    if df_react is None or df_react.is_empty(): return ""
+    bench = get_global_benchmarks(df_react, df_conv)
+    
+    cond_r = pl.col("model") == model
+    if version != "Tous": cond_r = cond_r & (pl.col("version") == version)
+    subset_r = df_react.filter(cond_r)
+    if subset_r.is_empty(): return ""
+
+    scores = subset_r.select([
+        pl.col("useful").mean().alias("u"),
+        pl.col("creative").mean().alias("c"),
+        pl.col("clear_formatting").mean().alias("f"),
+        pl.col("instructions_not_followed").mean().alias("i"),
+        pl.col("incorrect").mean().alias("inc"),
+        pl.col("superficial").mean().alias("sup")
+    ]).to_dicts()[0]
+
+    from data.data_manager import nb_tokens_avg, mean_turn, winrate
+    model_avg_tokens = nb_tokens_avg(df_conv, model, version)
+    model_mean_turn = mean_turn(df_conv, model, version)
+    model_winrate = winrate(pl.read_parquet("data/cleaned/vot.parquet"), model, version) or 0
+
+    badges = []
+    if (scores["u"] or 0) > (bench["u"] or 0):
+        badges.append("<span class='badge-util'>🎯 Utile</span>")
+    if (scores["c"] or 0) > (bench["c"] or 0):
+        badges.append("<span class='badge-crea'>✨ Créatif</span>")
+    if (scores["f"] or 0) > (bench["f"] or 0):
+        badges.append("<span class='badge-clar'>📖 Clair</span>")
+    if (scores["i"] or 1) < (bench["i"] or 1):
+        badges.append("<span class='badge-warn'>⚠️ Discipliné</span>")
+    if (scores["inc"] or 1) < (bench["inc"] or 1):
+        badges.append("<span style='background-color: rgba(16, 185, 129, 0.1); color: #10b981; padding: 4px 12px; border-radius: 20px; font-size: 0.85em; border: 1px solid rgba(16, 185, 129, 0.2);'>✅ Précis</span>")
+    if (scores["sup"] or 1) < (bench["sup"] or 1):
+        badges.append("<span style='background-color: rgba(99, 102, 241, 0.1); color: #6366f1; padding: 4px 12px; border-radius: 20px; font-size: 0.85em; border: 1px solid rgba(63, 102, 241, 0.2);'>🛡️ Fiable</span>")
+    if model_avg_tokens > bench["tok"]:
+        badges.append("<span style='background-color: rgba(139, 92, 246, 0.1); color: #8b5cf6; padding: 4px 12px; border-radius: 20px; font-size: 0.85em; border: 1px solid rgba(139, 92, 246, 0.2);'>🧠 Expert</span>")
+    if model_mean_turn > bench["turn"]:
+        badges.append("<span style='background-color: rgba(20, 184, 166, 0.1); color: #14b8a6; padding: 4px 12px; border-radius: 20px; font-size: 0.85em; border: 1px solid rgba(20, 184, 166, 0.2);'>🤝 Captivant</span>")
+    if model_winrate > 55:
+        badges.append("<span style='background-color: rgba(239, 68, 68, 0.1); color: #ef4444; padding: 4px 12px; border-radius: 20px; font-size: 0.85em; border: 1px solid rgba(239, 68, 68, 0.2);'>🔥 Challenger</span>")
+    if subset_r.height > 500:
+        badges.append("<span style='background-color: rgba(245, 158, 11, 0.1); color: #f59e0b; padding: 4px 12px; border-radius: 20px; font-size: 0.85em; border: 1px solid rgba(245, 158, 11, 0.2);'>👑 Populaire</span>")
+        
+    return f"<div class='badge-container'>{' '.join(badges)}</div>" if badges else ""
+ 
+ 
