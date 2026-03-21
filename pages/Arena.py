@@ -1,7 +1,14 @@
 import streamlit as st
 import polars as pl
-import json
-import os
+from data.data_manager import (
+    load_arena,
+    parse_conv,
+    get_feedback,
+    get_arena_models,
+    get_arena_categories,
+    get_arena_versions,
+    filter_arena,
+)
 
 st.set_page_config(page_title="IA Culturelles - Arena", layout="wide")
 
@@ -51,145 +58,78 @@ hr { margin: 0.3rem 0 0.8rem 0; border-color: #1E2130; }
 </style>
 """, unsafe_allow_html=True)
 
-ARENA_PATH = "data/cleaned/arena.parquet"
-
-@st.cache_data
-def load_arena():
-    if not os.path.exists(ARENA_PATH):
-        return None
-    return pl.read_parquet(ARENA_PATH)
-
-def parse_conv(raw) -> list[dict]:
-    if raw is None:
-        return []
-    if isinstance(raw, list):
-        return [{"role": m.get("role", ""), "content": m.get("content", "")} for m in raw if isinstance(m, dict)]
-    try:
-        msgs = json.loads(str(raw).replace("'", '"'))
-        if isinstance(msgs, list):
-            return [{"role": m.get("role", ""), "content": m.get("content", "")} for m in msgs if isinstance(m, dict)]
-    except Exception:
-        pass
-    return []
-
-def get_feedback(row, side):
-    tags = []
-    if row.get(f"conv_useful_{side}"): tags.append(("g", "Utile"))
-    if row.get(f"conv_creative_{side}"): tags.append(("g", "Créatif"))
-    if row.get(f"conv_clear_formatting_{side}"): tags.append(("g", "Clair"))
-    if row.get(f"conv_incorrect_{side}"): tags.append(("r", "Incorrect"))
-    if row.get(f"conv_superficial_{side}"): tags.append(("r", "Superficiel"))
-    if row.get(f"conv_instructions_not_followed_{side}"): tags.append(("r", "Instructions non suivies"))
-    comment = str(row.get(f"conv_comments_{side}") or "").strip()
-    return tags, comment
+# ---------------------------------------------------------------------------
+# Chargement des données
+# ---------------------------------------------------------------------------
 
 df = load_arena()
 if df is None:
     st.error("arena.parquet introuvable — relance data_cleaning.py.")
     st.stop()
 
-all_models = sorted(set(
-    df["base_model_a"].drop_nulls().unique().to_list() +
-    df["base_model_b"].drop_nulls().unique().to_list()
-))
-all_cats = sorted([c for c in df["selected_category"].drop_nulls().unique().to_list() if c])
+all_models = get_arena_models(df)
+all_cats   = get_arena_categories(df)
 
-def get_versions(model):
-    if model == "Tous":
-        return ["Tous"]
-    va = df.filter(pl.col("base_model_a") == model)["version_a"].drop_nulls().unique().to_list()
-    vb = df.filter(pl.col("base_model_b") == model)["version_b"].drop_nulls().unique().to_list()
-    versions = sorted(set(v for v in va + vb if v and str(v).strip()))
-    return ["Tous"] + versions
+# ---------------------------------------------------------------------------
+# Sidebar — filtres
+# ---------------------------------------------------------------------------
 
 if "sel_conv" not in st.session_state:
     st.session_state.sel_conv = None
 
 with st.sidebar:
-    st.markdown("### 🏟️ Arena")
-    st.markdown("---")
-    st.markdown('<div class="slabel">Filtres</div>', unsafe_allow_html=True)
 
-    sel_m1  = st.selectbox("Modèle 1", ["Tous"] + all_models, key="m1")
-    ver1_opts = get_versions(sel_m1)
-    sel_v1  = st.selectbox("Version 1", ver1_opts, key="v1")
+    sel_m1 = st.selectbox("Modèle 1", ["Tous"] + all_models, key="m1")
+    sel_v1 = st.selectbox("Version 1", get_arena_versions(df, sel_m1), key="v1")
 
-    sel_m2  = st.selectbox("Modèle 2", ["Tous"] + all_models, key="m2")
-    ver2_opts = get_versions(sel_m2)
-    sel_v2  = st.selectbox("Version 2", ver2_opts, key="v2")
+    sel_m2 = st.selectbox("Modèle 2", ["Tous"] + all_models, key="m2")
+    sel_v2 = st.selectbox("Version 2", get_arena_versions(df, sel_m2), key="v2")
 
     sel_cats   = st.multiselect("Catégorie", all_cats, placeholder="Toutes")
     sel_winner = st.selectbox("Résultat", ["Tous", "M1 gagne", "M2 gagne", "Égalité"])
     sel_turns  = st.selectbox("Longueur", ["Toutes", "1 tour", "2–3 tours", "4+ tours"])
 
-filt = df.clone()
+# ---------------------------------------------------------------------------
+# Application des filtres
+# ---------------------------------------------------------------------------
 
-if sel_m1 != "Tous" and sel_m2 != "Tous":
-    filt = filt.filter(
-        ((pl.col("base_model_a") == sel_m1) & (pl.col("base_model_b") == sel_m2)) |
-        ((pl.col("base_model_a") == sel_m2) & (pl.col("base_model_b") == sel_m1))
-    )
-elif sel_m1 != "Tous":
-    filt = filt.filter(pl.col("base_model_a").is_in([sel_m1]) | pl.col("base_model_b").is_in([sel_m1]))
-elif sel_m2 != "Tous":
-    filt = filt.filter(pl.col("base_model_a").is_in([sel_m2]) | pl.col("base_model_b").is_in([sel_m2]))
+filt = filter_arena(df, sel_m1, sel_m2, sel_v1, sel_v2, sel_cats, sel_winner, sel_turns)
 
-if sel_m1 != "Tous" and sel_v1 != "Tous":
-    filt = filt.filter(
-        ((pl.col("base_model_a") == sel_m1) & (pl.col("version_a") == sel_v1)) |
-        ((pl.col("base_model_b") == sel_m1) & (pl.col("version_b") == sel_v1))
-    )
-if sel_m2 != "Tous" and sel_v2 != "Tous":
-    filt = filt.filter(
-        ((pl.col("base_model_a") == sel_m2) & (pl.col("version_a") == sel_v2)) |
-        ((pl.col("base_model_b") == sel_m2) & (pl.col("version_b") == sel_v2))
-    )
-
-if sel_cats:
-    filt = filt.filter(pl.col("selected_category").is_in(sel_cats))
-
-if sel_winner == "M1 gagne" and sel_m1 != "Tous":
-    filt = filt.filter((pl.col("chosen_base_model") == sel_m1) & (pl.col("both_equal") == False))
-elif sel_winner == "M2 gagne" and sel_m2 != "Tous":
-    filt = filt.filter((pl.col("chosen_base_model") == sel_m2) & (pl.col("both_equal") == False))
-elif sel_winner == "Égalité":
-    filt = filt.filter(pl.col("both_equal") == True)
-
-if sel_turns == "1 tour":
-    filt = filt.filter(pl.col("conv_turns") == 1)
-elif sel_turns == "2–3 tours":
-    filt = filt.filter((pl.col("conv_turns") >= 2) & (pl.col("conv_turns") <= 3))
-elif sel_turns == "4+ tours":
-    filt = filt.filter(pl.col("conv_turns") >= 4)
-
+# Réinitialise la conversation sélectionnée si elle n'est plus dans les résultats filtrés
 if st.session_state.sel_conv is not None:
     cur_ids = filt.select("arena_id").to_series().to_list()
     if st.session_state.sel_conv not in cur_ids:
         st.session_state.sel_conv = None
 
+# ---------------------------------------------------------------------------
+# Vue liste
+# ---------------------------------------------------------------------------
+
 if st.session_state.sel_conv is None:
-    st.title("🏟️ Arena")
+    st.title("Arena")
     st.markdown(
         '<div style="font-family:\'DM Mono\',monospace;font-size:0.68rem;color:#475569;margin-bottom:2px;">'
         'EXPLORATEUR DE CONVERSATIONS · Votes Compar:IA</div>',
-        unsafe_allow_html=True
+        unsafe_allow_html=True,
     )
     st.markdown("---")
-    st.markdown(f'<div class="conv-count">{filt.height} conversations · affichage des 200 premières</div>', unsafe_allow_html=True)
+    st.markdown(
+        f'<div class="conv-count">{filt.height} conversations · affichage des 200 premières</div>',
+        unsafe_allow_html=True,
+    )
 
-    rows = filt.head(200).to_dicts()
-    for row in rows:
-        aid  = row["arena_id"]
-        q    = str(row.get("opening_msg") or "").strip() or "—"
-        ma   = row.get("base_model_a", "?")
-        mb   = row.get("base_model_b", "?")
-        va   = row.get("version_a", "") or ""
-        vb   = row.get("version_b", "") or ""
-        t    = row.get("conv_turns", 1)
-        cat  = row.get("selected_category") or ""
-        eq   = row.get("both_equal", False)
-        w    = row.get("chosen_base_model", "")
-        ts   = str(row.get("timestamp") or "")[:10]
+    for row in filt.head(200).to_dicts():
+        aid = row["arena_id"]
+        q   = str(row.get("opening_msg") or "").strip() or "—"
+        ma  = row.get("base_model_a", "?")
+        mb  = row.get("base_model_b", "?")
+        va  = row.get("version_a", "") or ""
+        vb  = row.get("version_b", "") or ""
+        t   = row.get("conv_turns", 1)
+        cat = row.get("selected_category") or ""
+        eq  = row.get("both_equal", False)
+        w   = row.get("chosen_base_model", "")
+        ts  = str(row.get("timestamp") or "")[:10]
 
         if eq:
             verdict_tag = '<span class="tag-eq">⚖ Égalité</span>'
@@ -218,6 +158,10 @@ if st.session_state.sel_conv is None:
         if st.button("Voir la conversation →", key=f"b_{aid}"):
             st.session_state.sel_conv = aid
             st.rerun()
+
+# ---------------------------------------------------------------------------
+# Vue détail d'une conversation
+# ---------------------------------------------------------------------------
 
 else:
     match = filt.filter(pl.col("arena_id") == st.session_state.sel_conv)
@@ -254,7 +198,7 @@ else:
     st.markdown(
         f'<div style="font-family:\'DM Mono\',monospace;font-size:0.68rem;color:#475569;margin-bottom:8px;">'
         f'{cat} &nbsp;·&nbsp; {turns} tour{"s" if turns > 1 else ""} &nbsp;·&nbsp; {ts}</div>',
-        unsafe_allow_html=True
+        unsafe_allow_html=True,
     )
     st.markdown(verdict, unsafe_allow_html=True)
 
@@ -283,7 +227,7 @@ else:
             st.markdown('<div class="slabel" style="margin-top:14px;">Retours utilisateur</div>', unsafe_allow_html=True)
             st.markdown("".join(f'<span class="fb-{t}">{txt}</span>' for t, txt in tags_a), unsafe_allow_html=True)
             if cmt_a:
-                st.markdown(f'<div class="cmt">💬 {cmt_a}</div>', unsafe_allow_html=True)
+                st.markdown(f'<div class="cmt">{cmt_a}</div>', unsafe_allow_html=True)
 
     with col_b:
         st.markdown(f'<div class="hdr-b"><div class="nm-b">{mb}{wi_b}</div><div class="ver">{vb}</div></div>', unsafe_allow_html=True)
@@ -296,7 +240,7 @@ else:
             st.markdown('<div class="slabel" style="margin-top:14px;">Retours utilisateur</div>', unsafe_allow_html=True)
             st.markdown("".join(f'<span class="fb-{t}">{txt}</span>' for t, txt in tags_b), unsafe_allow_html=True)
             if cmt_b:
-                st.markdown(f'<div class="cmt">💬 {cmt_b}</div>', unsafe_allow_html=True)
+                st.markdown(f'<div class="cmt">{cmt_b}</div>', unsafe_allow_html=True)
 
     st.markdown("---")
     if st.button("← Retour aux conversations"):

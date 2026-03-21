@@ -95,7 +95,7 @@ Réf. 86k équipements<br><br>
 # ---------------------------------------------------------------------------
 d = REAL_DATA[selected]
 
-st.title(f"🔍 {selected}")
+st.title(f"{selected}")
 st.markdown(
     '<div style="font-family:\'DM Mono\',monospace;font-size:0.68rem;color:#475569;margin-bottom:2px;">'
     'ANALYSE DE BIAIS CULTURELS &nbsp;·&nbsp; Joconde + Basilic'
