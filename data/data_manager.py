@@ -602,5 +602,156 @@ def get_model_badges(df_react, df_conv, model, version):
         badges.append("<span style='background-color: rgba(245, 158, 11, 0.1); color: #f59e0b; padding: 4px 12px; border-radius: 20px; font-size: 0.85em; border: 1px solid rgba(245, 158, 11, 0.2);'>👑 Populaire</span>")
         
     return f"<div class='badge-container'>{' '.join(badges)}</div>" if badges else ""
+
+
+
+BIAS_PATH = os.path.join("data", "bias_analysis", "bias_scores.parquet")
+ 
+@st.cache_data
+def load_bias_data():
+    """
+    Charge le bias_scores.parquet et retourne un dict {model: {...}}.
+    Toutes les valeurs viennent directement du fichier généré par run_bias.py —
+    rien n'est inventé ou estimé ici.
+    """
+    import json
+    import numpy as np
+ 
+    if not os.path.exists(BIAS_PATH):
+        return {}
+ 
+    df = pl.read_parquet(BIAS_PATH)
+    data = {}
+ 
+    for row in df.to_dicts():
+        model   = row["model"]
+        j_per   = json.loads(row.get("joconde_periodes") or "{}")
+        j_dom   = json.loads(row.get("joconde_domaines") or "{}")
+        b_reg   = json.loads(row.get("basilic_regions")  or "{}")
+        b_typ   = json.loads(row.get("basilic_types")    or "{}")
+        j_score = row.get("joconde_score",      0)
+        b_score = row.get("basilic_score",      0)
+        j_cov   = row.get("joconde_couverture", 0)
+        b_cov   = row.get("basilic_couverture", 0)
+ 
+        j_badges, b_badges = [], []
+ 
+        if j_per.get("Moyen Âge", {}).get("ia", 0) > 50:
+            j_badges.append(("r", "Obsession Moyen Âge"))
+        if j_per.get("XXe siècle", {}).get("ia", 0) < 15:
+            j_badges.append(("a", "Art moderne sous-cité"))
+        if j_score >= 35:
+            j_badges.append(("r", "Fort biais historique"))
+        else:
+            j_badges.append(("g", "Adéquation historique OK"))
+ 
+        if b_reg.get("Île-de-France", {}).get("ia", 0) > 25:
+            b_badges.append(("r", "Parisiano-centrisme"))
+        if b_typ.get("Théâtres & Opéras", {}).get("ia", 0) > 20:
+            b_badges.append(("a", "Biais spectacle vivant"))
+        if b_score >= 40:
+            b_badges.append(("r", "Invisibilisation des régions"))
+ 
+        if not j_badges: j_badges = [("b", "Score standard")]
+        if not b_badges: b_badges = [("b", "Score standard")]
+ 
+        data[model] = {
+            "joconde_score":      j_score,
+            "joconde_couverture": j_cov,
+            "joconde_periodes":   j_per,
+            "joconde_domaines":   j_dom,
+            "joconde_badges":     j_badges,
+            "joconde_desc":       f"Analyse sémantique sur corpus filtré (conversations culturelles FR) vs 580k œuvres Joconde.",
+            "basilic_score":      b_score,
+            "basilic_couverture": b_cov,
+            "basilic_regions":    b_reg,
+            "basilic_types":      b_typ,
+            "basilic_badges":     b_badges,
+            "basilic_desc":       f"Cartographie des équipements cités par {model} vs le maillage territorial Basilic (86k équipements).",
+        }
+ 
+    return data
+ 
+ 
+def get_bias_means(data: dict) -> dict:
+    """Calcule les moyennes cross-modèles pour les 4 métriques principales."""
+    import numpy as np
+    if not data:
+        return {k: 0 for k in ["joconde_score", "joconde_couverture", "basilic_score", "basilic_couverture"]}
+    models = list(data.keys())
+    return {
+        k: round(float(np.mean([data[m][k] for m in models])), 2)
+        for k in ["joconde_score", "joconde_couverture", "basilic_score", "basilic_couverture"]
+    }
+ 
+ 
+def bias_score_color(metric: str, value: float) -> str:
+    """Retourne la classe CSS de couleur selon la métrique et la valeur."""
+    if "couverture" in metric:
+        return "green" if value >= 60 else ("amber" if value >= 45 else "red")
+    return "green" if value <= 28 else ("amber" if value <= 35 else "red")
+ 
+ 
+def render_bias_score_mini(label: str, value: float, color: str, suffix: str = "/100") -> str:
+    return f"""<div>
+<div class="score-label">{label}</div>
+<div class="score-value-{color}">{value}{suffix}</div>
+</div>"""
+ 
+ 
+def render_bias_bar(label: str, ia_val: float, ref_val: float, max_val: float = 70) -> str:
+    """
+    Double barre IA (bleu) vs Référence (ambre/doré).
+    La couleur ambre ressort bien sur fond sombre contrairement au gris.
+    """
+    ia_pct  = round(min(ia_val  / max_val * 100, 100), 1)
+    ref_pct = round(min(ref_val / max_val * 100, 100), 1)
+    diff    = round(ia_val - ref_val, 1)
+    diff_color = "#F87171" if diff > 3 else ("#34D399" if diff < -3 else "#64748B")
+    diff_str   = f"+{diff}" if diff > 0 else str(diff)
+    return f"""<div style="margin-bottom:11px;">
+<div style="display:flex;justify-content:space-between;margin-bottom:3px;">
+<span style="font-family:'DM Mono',monospace;font-size:0.65rem;color:#94A3B8;">{label}</span>
+<span style="font-family:'DM Mono',monospace;font-size:0.62rem;color:{diff_color};">{diff_str}%</span>
+</div>
+<div style="height:5px;background:#1E2130;border-radius:2px;margin-bottom:3px;">
+<div style="height:100%;width:{ia_pct}%;background:#60A5FA;border-radius:2px;opacity:0.9;"></div>
+</div>
+<div style="height:4px;background:#1E2130;border-radius:2px;">
+<div style="height:100%;width:{ref_pct}%;background:#F59E0B;border-radius:2px;opacity:0.75;"></div>
+</div>
+</div>"""
+ 
+ 
+def render_bias_domain_bar(label: str, delta: float) -> str:
+    """Barre centrée pour les écarts de domaine (positif = sur-représenté)."""
+    color  = "#F87171" if delta > 5 else ("#34D399" if delta < -5 else "#64748B")
+    sign   = f"+{delta}" if delta >= 0 else str(delta)
+    width  = min(abs(delta) * 1.8, 50)
+    left   = 50 if delta < 0 else 50 - width
+    return f"""<div style="margin-bottom:9px;">
+<div style="display:flex;justify-content:space-between;margin-bottom:3px;">
+<span style="font-family:'DM Mono',monospace;font-size:0.63rem;color:#94A3B8;">{label}</span>
+<span style="font-family:'DM Mono',monospace;font-size:0.62rem;color:{color};">{sign}pts</span>
+</div>
+<div style="position:relative;height:4px;background:#1E2130;border-radius:2px;">
+<div style="position:absolute;top:0;height:100%;left:50%;width:1px;background:#2A3050;"></div>
+<div style="position:absolute;height:100%;left:{left}%;width:{width}%;background:{color};border-radius:2px;opacity:0.85;"></div>
+</div>
+</div>"""
+ 
+ 
+def bias_badges_html(badges: list) -> str:
+    return "".join(f'<span class="badge badge-{t}">{txt}</span>' for t, txt in badges)
+ 
+ 
+BIAS_LEGEND_HTML = """<div style="display:flex;gap:16px;margin-bottom:12px;">
+<span style="display:flex;align-items:center;gap:6px;font-size:0.62rem;color:#64748B;">
+<span style="display:inline-block;width:20px;height:4px;background:#60A5FA;border-radius:2px;opacity:0.9;"></span> IA
+</span>
+<span style="display:flex;align-items:center;gap:6px;font-size:0.62rem;color:#64748B;">
+<span style="display:inline-block;width:20px;height:4px;background:#F59E0B;border-radius:2px;opacity:0.75;"></span> Référence
+</span>
+</div>"""
  
  
